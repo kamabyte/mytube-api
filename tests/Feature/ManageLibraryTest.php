@@ -1,5 +1,6 @@
 <?php
 
+use App\Jobs\DownloadPopularVideos;
 use App\Models\Channel;
 use App\Models\Video;
 use App\Support\DeletePin;
@@ -15,6 +16,7 @@ use Google\Service\YouTube\VideoListResponse;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Testing\AssertableInertia as Assert;
 
@@ -76,6 +78,7 @@ function storedVideo(Channel $channel, string $slug, array $attributes = []): Vi
 }
 
 it('adds a channel from the web and opens it', function (): void {
+    Queue::fake();
     fakeYoutube(['channels' => [[
         'id' => 'UC-web',
         'snippet' => [
@@ -95,8 +98,12 @@ it('adds a channel from the web and opens it', function (): void {
         ->and($channel->username)->toBe('webchannel')
         ->and($channel->uploads_playlist_id)->toBe('UU-web')
         ->and($channel->parse_latest)->toBeTrue()
-        ->and($channel->parse_popular)->toBeTrue()
+        ->and($channel->parse_popular)->toBeFalse()
         ->and($channel->is_playlist)->toBeFalse();
+
+    Queue::assertPushed(DownloadPopularVideos::class, fn ($job) => $job->channel->is($channel) && $job->limit === 50);
+    $this->post('/channels', ['url' => '@webchannel', 'parse_popular' => true])->assertRedirect();
+    Queue::assertPushedTimes(DownloadPopularVideos::class, 1);
 
     Storage::disk('public')->assertExists('thumbnails/channels/UC-web.jpg');
 
@@ -241,6 +248,7 @@ it('shows how many videos of a channel are still queued', function (): void {
 });
 
 it('passes the console options of a channel through the web form', function (): void {
+    Queue::fake();
     fakeYoutube(['channels' => [[
         'id' => 'UC-full',
         'snippet' => ['title' => 'Full Channel', 'customUrl' => '@full'],
@@ -251,10 +259,12 @@ it('passes the console options of a channel through the web form', function (): 
         'url' => 'https://www.youtube.com/@full',
         'parse_latest' => true,
         'parse_popular' => false,
+        'popular_limit' => '',
         'sync_from' => '2005-01-01',
         'playlist_id' => 'PL-instead',
     ])->assertRedirect();
 
+    Queue::assertNothingPushed();
     expect(Channel::query()->where('external_id', 'UC-full')->sole())
         ->uploads_playlist_id->toBe('PL-instead')
         ->parse_latest->toBeTrue()
@@ -267,6 +277,7 @@ it('passes the console options of a channel through the web form', function (): 
 });
 
 it('passes the console options of a playlist through the web form', function (): void {
+    Queue::fake();
     fakeYoutube([
         'playlists' => [['id' => 'PL-named', 'snippet' => ['title' => 'Как на YouTube']]],
         'channels' => [],
@@ -277,15 +288,17 @@ it('passes the console options of a playlist through the web form', function ():
         'url' => 'https://www.youtube.com/playlist?list=PL-named',
         'parse_latest' => false,
         'parse_popular' => true,
+        'popular_limit' => 17,
         'name' => 'Своё название',
         'thumbnail' => 'https://i.ytimg.com/custom.jpg',
         'source_channel' => 'https://www.youtube.com/@missing',
-    ])->assertRedirect()->assertInertiaFlash('toast.description', 'Канал-источник не найден — взята обложка плейлиста. Список видео обновится через минуту, скачивание — в порядке очереди.');
+    ])->assertRedirect()->assertInertiaFlash('toast.description', 'Канал-источник не найден — взята обложка плейлиста. Проверим топ-17 на YouTube. Недостающие видео попадут в очередь.');
 
+    Queue::assertPushed(DownloadPopularVideos::class, fn ($job) => $job->limit === 17);
     expect(Channel::query()->where('external_id', 'PL-named')->sole())
         ->name->toBe('Своё название')
         ->parse_latest->toBeFalse()
-        ->parse_popular->toBeTrue()
+        ->parse_popular->toBeFalse()
         ->is_playlist->toBeTrue();
 
     Http::assertSent(fn ($request) => $request->url() === 'https://i.ytimg.com/custom.jpg');

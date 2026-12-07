@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Console\Commands\Concerns\ChecksWritability;
 use App\Console\Commands\Concerns\InteractsWithChannels;
 use App\Models\Channel;
+use App\Support\Youtube\PopularVideoDownloads;
 use Carbon\Carbon;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
@@ -112,12 +113,13 @@ class ManageYoutubeChannels extends Command
             ->addIf(
                 $asked,
                 fn (array $responses, mixed $previous) => confirm(
-                    label: 'Parse popular videos?',
+                    label: 'Download popular videos once?',
                     default: $previous ?? false,
                     hint: self::REVERT_HINT,
                 ),
                 'parsePopular',
             )
+            ->addIf(fn (array $responses) => $responses['parsePopular'] ?? false, $this->askPopularLimit(...), 'popularLimit')
             ->addIf(
                 $asked,
                 fn (array $responses, mixed $previous) => text(
@@ -155,6 +157,7 @@ class ManageYoutubeChannels extends Command
 
         if ($answers['parsePopular']) {
             $arguments['--parse-popular'] = true;
+            $arguments['--popular-limit'] = $answers['popularLimit'];
         }
 
         $playlistId = trim((string) ($answers['playlistId'] ?? ''));
@@ -232,12 +235,13 @@ class ManageYoutubeChannels extends Command
             ->addIf(
                 $asked,
                 fn (array $responses, mixed $previous) => confirm(
-                    label: 'Parse popular videos?',
+                    label: 'Download popular videos once?',
                     default: $previous ?? false,
                     hint: self::REVERT_HINT,
                 ),
                 'parsePopular',
             )
+            ->addIf(fn (array $responses) => $responses['parsePopular'] ?? false, $this->askPopularLimit(...), 'popularLimit')
             ->submit();
 
         $playlistUrl = trim((string) $answers['playlistUrl']);
@@ -253,6 +257,7 @@ class ManageYoutubeChannels extends Command
 
         if ($answers['parsePopular']) {
             $arguments['--parse-popular'] = true;
+            $arguments['--popular-limit'] = $answers['popularLimit'];
         }
 
         foreach (['name' => '--name', 'sourceChannel' => '--source-channel', 'thumbnail' => '--thumbnail'] as $answer => $option) {
@@ -289,7 +294,6 @@ class ManageYoutubeChannels extends Command
                     'name' => 'Name',
                     'username' => 'Username',
                     'parse_latest' => 'Parse latest uploads',
-                    'parse_popular' => 'Parse popular videos',
                     'uploads_playlist_id' => 'Uploads playlist id',
                     'last_synced_at' => 'Last synced at',
                     'back' => '← Back to the menu',
@@ -316,7 +320,6 @@ class ManageYoutubeChannels extends Command
             )),
             'username' => $this->askForUsername($channel),
             'parse_latest' => confirm('Parse latest uploads?', default: (bool) $channel->parse_latest),
-            'parse_popular' => confirm('Parse popular videos?', default: (bool) $channel->parse_popular),
             'uploads_playlist_id' => $this->emptyToNull(text(
                 label: 'Uploads playlist id',
                 default: (string) $channel->uploads_playlist_id,
@@ -331,6 +334,16 @@ class ManageYoutubeChannels extends Command
             ),
             default => null,
         };
+    }
+
+    private function askPopularLimit(array $responses, mixed $previous): string
+    {
+        return text(
+            label: 'How many top videos?',
+            default: (string) ($previous ?? PopularVideoDownloads::DEFAULT_LIMIT),
+            required: true,
+            validate: fn (string $value) => PopularVideoDownloads::parseLimit($value) === null ? 'Enter a positive integer.' : null,
+        );
     }
 
     private function askForUsername(Channel $channel): ?string
@@ -410,7 +423,6 @@ class ManageYoutubeChannels extends Command
         $this->components->twoColumnDetail('Uploads playlist id', $channel->uploads_playlist_id ?: '—');
 
         $this->components->twoColumnDetail('Parse latest uploads', $this->formatFlag((bool) $channel->parse_latest));
-        $this->components->twoColumnDetail('Parse popular videos', $this->formatFlag((bool) $channel->parse_popular));
         $this->components->twoColumnDetail('Last synced at', $channel->last_synced_at?->toDateTimeString() ?: '—');
         $this->components->twoColumnDetail(
             'Videos',

@@ -99,7 +99,7 @@ class ChannelController extends Controller
                     thumbnail: $request->thumbnail(),
                     sourceChannel: $request->sourceChannel(),
                     parseLatest: $request->parseLatest(),
-                    parsePopular: $request->parsePopular(),
+                    popularLimit: $request->popularLimit(),
                     downloadOnDemand: $request->downloadOnDemand(),
                     warn: function (string $message) use (&$warnings): void {
                         $warnings[] = $message;
@@ -108,7 +108,7 @@ class ChannelController extends Controller
                 : $importer->importChannel(
                     $request->channelUrl(),
                     parseLatest: $request->parseLatest(),
-                    parsePopular: $request->parsePopular(),
+                    popularLimit: $request->popularLimit(),
                     syncFrom: $request->syncFrom(),
                     playlistId: $request->playlistId(),
                     downloadOnDemand: $request->downloadOnDemand(),
@@ -121,7 +121,9 @@ class ChannelController extends Controller
 
         // Не ждать планировщика (он раз в минуту): список видео подтянется
         // сразу после ответа, а скачает их воркер в обычном порядке.
-        defer(fn () => Artisan::call('youtube:parse-videos', ['--channel' => $channel->id]));
+        if ($channel->parse_latest) {
+            defer(fn () => Artisan::call('youtube:parse-videos', ['--channel' => $channel->id]));
+        }
 
         $kind = $isPlaylist ? 'плейлист' : 'канал';
         $status = $channel->wasRecentlyCreated ? 'Добавлен' : 'Уже был добавлен';
@@ -129,6 +131,12 @@ class ChannelController extends Controller
         $description = $channel->download_on_demand
             ? 'Список видео обновится через минуту. Скачиваться будет только то, что вы попросите.'
             : 'Список видео обновится через минуту, скачивание — в порядке очереди.';
+
+        if ($channel->wasRecentlyCreated && $request->parsePopular()) {
+            $description = "Проверим топ-{$request->popularLimit()} на YouTube. Недостающие видео попадут в очередь.";
+        } elseif (! $channel->wasRecentlyCreated && $request->parsePopular()) {
+            $description = 'Чтобы снова проверить топ, нажмите «Скачать популярные видео» на странице источника.';
+        }
 
         // Единственное предупреждение импорта — не найден канал-источник.
         if ($warnings !== []) {

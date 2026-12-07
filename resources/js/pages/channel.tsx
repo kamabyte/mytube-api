@@ -2,6 +2,7 @@ import { Head, Link } from '@inertiajs/react';
 import { CalendarPlus, ExternalLink, Hand, ListVideo, Pause, Play, Video as VideoIcon } from 'lucide-react';
 import { ChannelAvatar } from '@/components/channel-avatar';
 import { availableCount, ChannelMenu } from '@/components/channel-menu';
+import { DownloadPopularDialog } from '@/components/download-popular-dialog';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/empty-state';
 import { SortControl } from '@/components/sort-control';
@@ -104,14 +105,17 @@ export default function Channel({ channel, youtubeUrl, sort, videos }: Props) {
                 </div>
             </header>
 
-            <div className="mb-6">
+            <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
                 <SortControl value={sort} />
+                <DownloadPopularDialog channel={channel} />
             </div>
 
             {videos.data.length === 0 ? (
                 <EmptyState icon={VideoIcon} title="Видео пока нет">
                     {channel.sync_paused
                         ? 'Обновление каталога приостановлено. Изменить режим можно в меню канала.'
+                        : channel.parse_latest === false
+                        ? 'Слежение за новыми видео отключено. Здесь появятся видео из запрошенной подборки.'
                         : channel.download_on_demand
                         ? 'Список видео обновляется раз в минуту. Скачивается только то, что вы попросите.'
                         : 'Список видео обновляется раз в минуту, потом воркер скачает их по очереди.'}

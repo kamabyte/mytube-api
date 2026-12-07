@@ -182,10 +182,15 @@ php artisan youtube:add-channel https://www.youtube.com/@channel
 php artisan youtube:add-playlist <url или id плейлиста>
 php artisan youtube:channels                # интерактивное управление
 php artisan youtube:remove-channel [--dry-run]
-php artisan youtube:parse-videos [--channel=ID] [--popular]
+php artisan youtube:parse-videos [--channel=ID]
+php artisan youtube:parse-videos --channel=ID --popular --limit=50
 php artisan youtube:sync-thumbnails
 php artisan mytube:delete-pin               # PIN для удаления из веба (4–8 цифр)
 ```
+
+При добавлении источника можно один раз скачать его популярные видео. На странице канала или плейлиста кнопка «Скачать популярные видео» повторно проверяет текущий рейтинг YouTube. Лимит задаёт размер топа. Например, если из первых 50 видео уже скачаны 40, в очередь попадут до 10. Для консольного добавления доступны `--parse-popular` и `--popular-limit=50`.
+
+Разовые заявки из веба и команд добавления обрабатывает `php artisan schedule:work` через очередь `popular-videos`. Плановая синхронизация новых публикаций рейтинг не запрашивает.
 
 Пока PIN не задан, удаление из веба недоступно.
 

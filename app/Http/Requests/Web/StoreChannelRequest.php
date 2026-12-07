@@ -3,6 +3,7 @@
 namespace App\Http\Requests\Web;
 
 use App\Support\Youtube\ChannelImporter;
+use App\Support\Youtube\PopularVideoDownloads;
 use Carbon\CarbonInterface;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Validator;
@@ -23,6 +24,7 @@ class StoreChannelRequest extends FormRequest
             'url' => ['required', 'string', 'max:500'],
             'parse_latest' => ['boolean'],
             'parse_popular' => ['boolean'],
+            'popular_limit' => ['exclude_unless:parse_popular,true', 'sometimes', 'required', 'integer', 'min:1'],
             'download_on_demand' => ['boolean'],
             // Только для канала.
             'sync_from' => ['nullable', 'date', 'before_or_equal:today'],
@@ -40,6 +42,7 @@ class StoreChannelRequest extends FormRequest
     public function messages(): array
     {
         return [
+            'popular_limit.*' => PopularVideoDownloads::INVALID_LIMIT,
             'sync_from.date' => 'Укажите дату.',
             'sync_from.before_or_equal' => 'Дата не может быть в будущем.',
             'thumbnail.url' => 'Нужна ссылка на картинку (https://…).',
@@ -56,7 +59,7 @@ class StoreChannelRequest extends FormRequest
                 if (! $this->parseLatest() && ! $this->parsePopular()) {
                     $validator->errors()->add(
                         'parse_latest',
-                        'Включите хотя бы одно: новые или популярные видео — иначе парсер канал не тронет.',
+                        'Выберите слежение за новыми видео или разовую загрузку популярных.',
                     );
                 }
             },
@@ -81,6 +84,11 @@ class StoreChannelRequest extends FormRequest
     public function parsePopular(): bool
     {
         return $this->boolean('parse_popular');
+    }
+
+    public function popularLimit(): ?int
+    {
+        return $this->parsePopular() ? $this->integer('popular_limit', PopularVideoDownloads::DEFAULT_LIMIT) : null;
     }
 
     public function downloadOnDemand(): bool

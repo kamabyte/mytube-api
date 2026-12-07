@@ -5,21 +5,20 @@ namespace App\Console\Commands;
 use App\Models\Channel;
 use App\Models\Video;
 use App\Support\LibraryCleaner;
-use App\Support\StoresPublicThumbnail;
+use App\Support\Youtube\CatalogVideoImporter;
+use App\Support\Youtube\ChannelImporter;
+use App\Support\Youtube\PopularVideoDownloads;
 use App\Support\Youtube\UploadsFeed;
-use App\Support\Youtube\VideoThumbnail;
 use App\Support\Youtube\WatchLater;
 use Carbon\Carbon;
-use DateInterval;
 use Google\Service\YouTube;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Str;
 use RuntimeException;
 
 class ParseYoutubeVideos extends Command
 {
-    protected $signature = 'youtube:parse-videos {--channel= : Parse videos only for the given channel id} {--popular : Parse popular channel videos instead of latest uploads} {--watch-later : Import videos from YouTube Watch Later}';
+    protected $signature = 'youtube:parse-videos {--channel= : Parse videos only for the given channel id} {--popular : Download the current top videos of one channel} {--limit= : Popular video ranking size (default 50)} {--watch-later : Import videos from YouTube Watch Later}';
 
     protected $description = 'Парсинг новых видео с подписанных каналов';
 
@@ -40,18 +39,45 @@ class ParseYoutubeVideos extends Command
 
     public function handle(
         YouTube $youTube,
-        StoresPublicThumbnail $thumbnailStore,
+        CatalogVideoImporter $catalog,
+        ChannelImporter $channelImporter,
+        PopularVideoDownloads $popularDownloads,
         LibraryCleaner $cleaner,
         UploadsFeed $feed,
         WatchLater $watchLater,
-    ) {
+    ): int {
         $channelId = $this->option('channel');
         $parsePopular = (bool) $this->option('popular');
         $syncWatchLater = (bool) $this->option('watch-later');
         $watchLaterIds = [];
 
+        if ($parsePopular) {
+            $limit = PopularVideoDownloads::parseLimit($this->option('limit') ?? PopularVideoDownloads::DEFAULT_LIMIT);
+            if (! $channelId || $limit === null || $syncWatchLater) {
+                $this->error('Для --popular укажите --channel и положительный целый --limit.');
+
+                return self::FAILURE;
+            }
+            $channel = Channel::youtubeSources()->find($channelId);
+            if (! $channel) {
+                $this->error('Канал не найден.');
+
+                return self::FAILURE;
+            }
+            if ($channel->sync_paused) {
+                $this->writeInfo('Обновление канала приостановлено');
+
+                return self::SUCCESS;
+            }
+
+            $count = $popularDownloads->run($channel, $limit);
+            $this->writeInfo("Запрошено скачиваний: {$count}");
+
+            return self::SUCCESS;
+        }
+
         if ($syncWatchLater) {
-            if ($channelId || $parsePopular || ! config('services.youtube.watch_later_enabled')) {
+            if ($channelId || ! config('services.youtube.watch_later_enabled')) {
                 $this->error('Для «Смотреть позже» включите YOUTUBE_WATCH_LATER_ENABLED и запустите --watch-later отдельно.');
 
                 return self::FAILURE;
@@ -76,8 +102,7 @@ class ParseYoutubeVideos extends Command
         }
 
         $this->logVerbose(sprintf(
-            'Режим: %s; каналов к обработке: %d%s',
-            $parsePopular ? 'popular' : 'latest',
+            'Каналов к обработке: %d%s',
             $channels->count(),
             $channelId ? "; фильтр channel={$channelId}" : '',
         ));
@@ -98,38 +123,26 @@ class ParseYoutubeVideos extends Command
             }
 
             try {
-                if ($parsePopular && ! $channel->parse_popular) {
-                    $this->writeInfo('Парсинг популярных видео отключен для канала');
-
-                    continue;
-                }
-
-                if (! $parsePopular && ! $channel->parse_latest) {
+                if (! $channel->parse_latest) {
                     $this->writeInfo('Парсинг последних видео отключен для канала');
 
                     continue;
                 }
 
                 // --channel (сразу после добавления) — без паузы.
-                if (! $syncWatchLater && ! $parsePopular && ! $channelId && $channel->is_playlist
+                if (! $syncWatchLater && ! $channelId && $channel->is_playlist
                     && $channel->last_synced_at?->gt(now()->subMinutes(self::PLAYLIST_INTERVAL_MINUTES))) {
                     $this->logVerbose('Плейлист проверялся меньше '.self::PLAYLIST_INTERVAL_MINUTES.' минут назад');
 
                     continue;
                 }
 
-                $uploadsPlaylistId = $syncWatchLater ? null : ($channel->uploads_playlist_id ?: ($channel->is_playlist
-                    ? null
-                    : $this->fetchUploadsPlaylistId($youTube, $channel->external_id)));
+                $uploadsPlaylistId = $syncWatchLater ? null : $channelImporter->uploadsPlaylistId($channel);
 
                 if (! $syncWatchLater && ! $uploadsPlaylistId) {
                     $this->writeError("Не удалось определить uploads playlist для $channel->external_id");
 
                     continue;
-                }
-
-                if (! $syncWatchLater && $channel->uploads_playlist_id !== $uploadsPlaylistId) {
-                    $channel->update(['uploads_playlist_id' => $uploadsPlaylistId]);
                 }
 
                 $this->logVerbose("uploads playlist: $uploadsPlaylistId");
@@ -138,19 +151,6 @@ class ParseYoutubeVideos extends Command
                     $playlistItems = [];
                     $knownIds = $channel->videos()->withoutGlobalScopes()->pluck('videos.external_id')->all();
                     $additionalVideoIds = $watchLater->withoutDurationSkips(array_diff($watchLaterIds, $knownIds));
-                } elseif ($parsePopular) {
-                    $playlistItems = [];
-                    $popularVideos = $this->fetchPopularVideos($youTube, $uploadsPlaylistId);
-                    $additionalVideoIds = collect($popularVideos)
-                        ->pluck('id')
-                        ->values()
-                        ->all();
-                    $updatedViewCounts = $this->updateExistingVideoViewCounts($channel->id, $popularVideos);
-                    $this->logVerbose(sprintf(
-                        'Получено популярных видео id: %d; обновлено view_count у существующих видео: %d',
-                        count($additionalVideoIds),
-                        $updatedViewCounts,
-                    ));
                 } elseif ($channel->is_playlist) {
                     // Ручной плейлист отсортирован по position, а не по дате, и видео в него
                     // добавляют задним числом: обрезать выборку по last_synced_at нельзя,
@@ -193,7 +193,7 @@ class ParseYoutubeVideos extends Command
                 }
 
                 // Премьеры, встреченные до эфира: в новых загрузках их уже нет, курсор ушёл дальше.
-                $dueUpcomingIds = $parsePopular ? [] : $channel->upcomingVideos()->due()->pluck('external_id')->all();
+                $dueUpcomingIds = $channel->upcomingVideos()->due()->pluck('external_id')->all();
 
                 if (! $syncWatchLater && $playlistItems === [] && $additionalVideoIds === [] && $dueUpcomingIds === []) {
                     $this->writeInfo('Новых загрузок нет');
@@ -213,7 +213,7 @@ class ParseYoutubeVideos extends Command
                     ->values()
                     ->all();
 
-                if (! $syncWatchLater && $channel->is_playlist && ! $parsePopular) {
+                if (! $syncWatchLater && $channel->is_playlist) {
                     $this->syncPlaylistMembership($cleaner, $channel, $videoIds);
                 }
 
@@ -251,7 +251,7 @@ class ParseYoutubeVideos extends Command
                     $existingVideos = Video::withoutGlobalScopes()
                         ->with('channel:id,is_playlist')
                         ->whereIn('external_id', $videoIdsChunk)
-                        ->get(['id', 'external_id', 'channel_id', 'thumbnail'])
+                        ->get()
                         ->keyBy('external_id');
 
                     $videosResponse = $youTube->videos->listVideos('snippet,contentDetails,statistics,liveStreamingDetails', [
@@ -269,7 +269,7 @@ class ParseYoutubeVideos extends Command
                             continue;
                         }
 
-                        $durationSeconds = $this->durationInSeconds($video->contentDetails->duration ?? null);
+                        $durationSeconds = CatalogVideoImporter::durationSeconds($video);
 
                         if ($durationSeconds < config('app.videos.min_video_duration')) {
                             $skippedShortVideosCount++;
@@ -299,35 +299,7 @@ class ParseYoutubeVideos extends Command
                             continue;
                         }
 
-                        $publishedAt = Carbon::parse($video->snippet->publishedAt);
-                        $currentThumbnail = $existingVideos->get($video->id)?->getRawOriginal('thumbnail');
-
-                        // Обложка у видео не меняется: уже сохранённую не качаем на каждом
-                        // прогоне (плейлист проходится целиком). Обновить разом —
-                        // youtube:sync-thumbnails --refresh.
-                        $thumbnail = $currentThumbnail && ! Str::isUrl($currentThumbnail)
-                            ? $currentThumbnail
-                            : $thumbnailStore->replaceFromUrls(
-                                VideoThumbnail::urls($video->snippet),
-                                $currentThumbnail,
-                                'thumbnails/videos',
-                                $video->id,
-                            );
-
-                        $storedVideo = Video::withoutGlobalScopes()->updateOrCreate(
-                            ['external_id' => $video->id],
-                            [
-                                'channel_id' => $this->ownerId($existingVideos->get($video->id), $channel),
-                                'name' => $video->snippet->title,
-                                'description' => $video->snippet->description,
-                                'thumbnail' => $thumbnail,
-                                'duration_seconds' => $durationSeconds,
-                                'view_count' => (int) ($video->statistics->viewCount ?? 0),
-                                'published_at' => $publishedAt,
-                            ],
-                        );
-
-                        $channel->videos()->syncWithoutDetaching([$storedVideo->id]);
+                        $storedVideo = $catalog->store($channel, $video, $durationSeconds, $existingVideos->get($video->id));
 
                         if ($storedVideo->wasRecentlyCreated) {
                             $savedVideosCount++;
@@ -385,24 +357,6 @@ class ParseYoutubeVideos extends Command
     }
 
     /**
-     * Основной источник видео. Новое — тому, кто его нашёл; уже известное
-     * переходит от плейлиста к каналу автора, когда тот тоже отслеживается,
-     * а в остальных случаях остаётся где было.
-     */
-    private function ownerId(?Video $existing, Channel $channel): int
-    {
-        if (! $existing) {
-            return $channel->id;
-        }
-
-        if (! $channel->is_playlist && $existing->channel?->is_playlist) {
-            return $channel->id;
-        }
-
-        return $existing->channel_id;
-    }
-
-    /**
      * Запоминает премьеру или идущую трансляцию, чтобы проверить её после эфира.
      * false — ждать больше не стоит: эфир так и не начался или идёт слишком долго.
      */
@@ -456,18 +410,6 @@ class ParseYoutubeVideos extends Command
         ['detached' => $detached, 'purged' => $purged] = $cleaner->detachVideos($channel, $gone);
 
         $this->writeInfo("Убрано из плейлиста: {$detached}, удалено совсем: {$purged}");
-    }
-
-    private function fetchUploadsPlaylistId(YouTube $youTube, string $channelId): ?string
-    {
-        $response = $youTube->channels->listChannels('contentDetails', [
-            'id' => $channelId,
-            'maxResults' => 1,
-        ]);
-
-        $item = $response->getItems()[0] ?? null;
-
-        return $item?->contentDetails?->relatedPlaylists?->uploads;
     }
 
     /**
@@ -540,85 +482,6 @@ class ParseYoutubeVideos extends Command
         return $this->fetchPlaylistItems($youTube, $uploadsPlaylistId, $limit);
     }
 
-    private function fetchPopularVideos(
-        YouTube $youTube,
-        string $uploadsPlaylistId,
-        int $limit = 50,
-        int $minDurationSeconds = 4 * 60,
-    ): array {
-        $playlistItems = $this->fetchPlaylistItems($youTube, $uploadsPlaylistId);
-        $videoIds = collect($playlistItems)
-            ->map(fn ($item) => $item->snippet->resourceId->videoId ?? null)
-            ->filter()
-            ->unique()
-            ->values()
-            ->all();
-
-        if ($videoIds === []) {
-            return [];
-        }
-
-        $videos = [];
-
-        foreach (array_chunk($videoIds, 50) as $videoIdsChunk) {
-            $response = $youTube->videos->listVideos('contentDetails,statistics', [
-                'id' => implode(',', $videoIdsChunk),
-                'maxResults' => count($videoIdsChunk),
-            ]);
-
-            foreach ($response->getItems() as $video) {
-                $durationSeconds = $this->durationInSeconds($video->contentDetails->duration ?? null);
-
-                if ($durationSeconds < $minDurationSeconds) {
-                    continue;
-                }
-
-                $videos[] = [
-                    'id' => $video->id,
-                    'viewCount' => (int) ($video->statistics->viewCount ?? 0),
-                ];
-            }
-        }
-
-        return collect($videos)
-            ->sortByDesc('viewCount')
-            ->take($limit)
-            ->values()
-            ->all();
-    }
-
-    private function updateExistingVideoViewCounts(int $channelId, array $popularVideos): int
-    {
-        if ($popularVideos === []) {
-            return 0;
-        }
-
-        $updatedVideosCount = 0;
-
-        foreach (array_chunk($popularVideos, 500) as $videosChunk) {
-            $viewCountsByExternalId = collect($videosChunk)
-                ->mapWithKeys(fn (array $video) => [$video['id'] => $video['viewCount']]);
-
-            $existingVideos = Video::withoutGlobalScopes()
-                ->whereHas('channels', fn ($query) => $query->whereKey($channelId))
-                ->whereIn('external_id', $viewCountsByExternalId->keys())
-                ->get(['id', 'external_id', 'view_count']);
-
-            foreach ($existingVideos as $existingVideo) {
-                $nextViewCount = $viewCountsByExternalId->get($existingVideo->external_id);
-
-                if ($nextViewCount === null || $existingVideo->view_count === $nextViewCount) {
-                    continue;
-                }
-
-                $existingVideo->forceFill(['view_count' => $nextViewCount])->save();
-                $updatedVideosCount++;
-            }
-        }
-
-        return $updatedVideosCount;
-    }
-
     private function fetchPlaylistItems(YouTube $youTube, string $uploadsPlaylistId, ?int $limit = null): array
     {
         $items = [];
@@ -643,20 +506,6 @@ class ParseYoutubeVideos extends Command
         } while ($pageToken);
 
         return $items;
-    }
-
-    private function durationInSeconds(?string $duration): int
-    {
-        if (! $duration) {
-            return 0;
-        }
-
-        $interval = new DateInterval($duration);
-
-        return ($interval->d * 24 * 60 * 60)
-            + ($interval->h * 60 * 60)
-            + ($interval->i * 60)
-            + $interval->s;
     }
 
     private function logVerbose(string $message): void

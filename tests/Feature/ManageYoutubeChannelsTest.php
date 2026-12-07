@@ -1,5 +1,6 @@
 <?php
 
+use App\Jobs\DownloadPopularVideos;
 use App\Models\Channel;
 use Google\Service\YouTube;
 use Google\Service\YouTube\ChannelListResponse;
@@ -10,6 +11,7 @@ use Google\Service\YouTube\Resource\PlaylistItems as PlaylistItemsResource;
 use Google\Service\YouTube\Resource\Playlists as PlaylistsResource;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 
 uses(RefreshDatabase::class);
@@ -43,6 +45,7 @@ it('shows the channels and leaves on exit', function (): void {
 });
 
 it('adds a channel with all of its fields', function (): void {
+    Queue::fake();
     Http::fake(['*' => Http::response('image-bytes', 200, ['Content-Type' => 'image/jpeg'])]);
 
     fakeYoutubeChannel([
@@ -59,7 +62,8 @@ it('adds a channel with all of its fields', function (): void {
         ->expectsQuestion('MyTube channels', 'add')
         ->expectsQuestion('Channel url, @handle or channel id', 'https://www.youtube.com/@newchannel')
         ->expectsConfirmation('Parse latest uploads?', 'yes')
-        ->expectsConfirmation('Parse popular videos?', 'yes')
+        ->expectsConfirmation('Download popular videos once?', 'yes')
+        ->expectsQuestion('How many top videos?', '12')
         ->expectsQuestion('Uploads playlist id', '')
         ->expectsQuestion('Fetch videos published after', '2026-01-31')
         ->expectsOutputToContain('The channel was saved.')
@@ -68,11 +72,12 @@ it('adds a channel with all of its fields', function (): void {
 
     $channel = Channel::query()->where('external_id', 'UC-new')->sole();
 
+    Queue::assertPushed(DownloadPopularVideos::class, fn ($job) => $job->channel->is($channel) && $job->limit === 12);
     expect($channel->name)->toBe('New channel')
         ->and($channel->username)->toBe('newchannel')
         ->and($channel->uploads_playlist_id)->toBe('UU-new')
         ->and($channel->parse_latest)->toBeTrue()
-        ->and($channel->parse_popular)->toBeTrue()
+        ->and($channel->parse_popular)->toBeFalse()
         ->and($channel->last_synced_at->toDateString())->toBe('2026-01-31')
         ->and($channel->getRawOriginal('thumbnail'))->toBe('thumbnails/channels/UC-new.jpg');
 
@@ -92,7 +97,7 @@ it('keeps the custom playlist id and the disabled parsers when they are asked fo
         ->expectsQuestion('MyTube channels', 'add')
         ->expectsQuestion('Channel url, @handle or channel id', '@custom')
         ->expectsConfirmation('Parse latest uploads?', 'no')
-        ->expectsConfirmation('Parse popular videos?', 'no')
+        ->expectsConfirmation('Download popular videos once?', 'no')
         ->expectsQuestion('Uploads playlist id', 'PL-custom')
         ->expectsQuestion('Fetch videos published after', '')
         ->expectsQuestion('MyTube channels', 'exit')
@@ -146,7 +151,7 @@ it('adds a playlist from the menu', function (): void {
         ->expectsQuestion('Source channel url, @handle or channel id', '')
         ->expectsQuestion('Artwork url', '')
         ->expectsConfirmation('Parse latest uploads?', 'yes')
-        ->expectsConfirmation('Parse popular videos?', 'no')
+        ->expectsConfirmation('Download popular videos once?', 'no')
         ->expectsOutputToContain('The playlist was saved.')
         ->expectsQuestion('MyTube channels', 'exit')
         ->assertSuccessful();
@@ -168,8 +173,8 @@ it('edits the fields of a channel', function (): void {
         ->expectsQuestion('Name', 'Renamed channel')
         ->expectsQuestion('What do you want to change?', 'username')
         ->expectsQuestion('Username', '@renamed')
-        ->expectsQuestion('What do you want to change?', 'parse_popular')
-        ->expectsConfirmation('Parse popular videos?', 'yes')
+        ->expectsQuestion('What do you want to change?', 'parse_latest')
+        ->expectsConfirmation('Parse latest uploads?', 'no')
         ->expectsQuestion('What do you want to change?', 'last_synced_at')
         ->expectsQuestion('Last synced at', '2026-02-01 10:00:00')
         ->expectsQuestion('What do you want to change?', 'uploads_playlist_id')
@@ -182,7 +187,7 @@ it('edits the fields of a channel', function (): void {
 
     expect($channel->name)->toBe('Renamed channel')
         ->and($channel->username)->toBe('renamed')
-        ->and($channel->parse_popular)->toBeTrue()
+        ->and($channel->parse_latest)->toBeFalse()
         ->and($channel->last_synced_at->toDateTimeString())->toBe('2026-02-01 10:00:00')
         ->and($channel->uploads_playlist_id)->toBeNull();
 });
@@ -271,7 +276,7 @@ it('rejects a date the add form cannot parse', function (): void {
         ->expectsQuestion('MyTube channels', 'add')
         ->expectsQuestion('Channel url, @handle or channel id', '@somebody')
         ->expectsConfirmation('Parse latest uploads?', 'yes')
-        ->expectsConfirmation('Parse popular videos?', 'no')
+        ->expectsConfirmation('Download popular videos once?', 'no')
         ->expectsQuestion('Uploads playlist id', '')
         ->expectsQuestion('Fetch videos published after', 'на прошлой неделе')
         ->expectsOutputToContain('Enter a date like 2026-01-31.')

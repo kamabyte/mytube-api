@@ -1,5 +1,6 @@
 <?php
 
+use App\Jobs\DownloadPopularVideos;
 use App\Models\Channel;
 use Google\Service\YouTube;
 use Google\Service\YouTube\ChannelListResponse;
@@ -10,6 +11,7 @@ use Google\Service\YouTube\Resource\PlaylistItems as PlaylistItemsResource;
 use Google\Service\YouTube\Resource\Playlists as PlaylistsResource;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 
 uses(RefreshDatabase::class);
@@ -79,6 +81,7 @@ it('adds a playlist as a channel and takes the artwork from the video owner', fu
 });
 
 it('honours the name, artwork and source channel overrides', function (): void {
+    Queue::fake();
     fakeYoutubePlaylist(
         playlists: [['id' => 'PL-awards', 'snippet' => ['title' => 'Ignored title']]],
         channels: [[
@@ -100,7 +103,8 @@ it('honours the name, artwork and source channel overrides', function (): void {
 
     expect($playlist->name)->toBe('Вручения')
         ->and($playlist->parse_latest)->toBeFalse()
-        ->and($playlist->parse_popular)->toBeTrue();
+        ->and($playlist->parse_popular)->toBeFalse();
+    Queue::assertPushed(DownloadPopularVideos::class, fn ($job) => $job->channel->is($playlist) && $job->limit === 50);
 
     Http::assertSent(fn ($request) => $request->url() === 'https://example.test/custom.png');
 });

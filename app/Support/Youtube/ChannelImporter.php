@@ -2,11 +2,13 @@
 
 namespace App\Support\Youtube;
 
+use App\Jobs\DownloadPopularVideos;
 use App\Models\Channel;
 use App\Support\StoresPublicThumbnail;
 use Carbon\CarbonInterface;
 use Closure;
 use Google\Service\YouTube;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 /**
@@ -43,7 +45,7 @@ class ChannelImporter
     public function importChannel(
         string $channelUrl,
         bool $parseLatest = true,
-        bool $parsePopular = false,
+        ?int $popularLimit = null,
         ?CarbonInterface $syncFrom = null,
         ?string $playlistId = null,
         ?bool $downloadOnDemand = null,
@@ -84,7 +86,6 @@ class ChannelImporter
             ),
             'uploads_playlist_id' => $playlistId ?? $item->contentDetails->relatedPlaylists->uploads ?? null,
             'parse_latest' => $parseLatest,
-            'parse_popular' => $parsePopular,
         ];
 
         if ($syncFrom !== null) {
@@ -100,7 +101,7 @@ class ChannelImporter
             }
         }
 
-        return Channel::updateOrCreate(['external_id' => $item->id], $attributes);
+        return $this->save($item->id, $attributes, $popularLimit);
     }
 
     /**
@@ -114,7 +115,7 @@ class ChannelImporter
         ?string $thumbnail = null,
         ?string $sourceChannel = null,
         bool $parseLatest = true,
-        bool $parsePopular = false,
+        ?int $popularLimit = null,
         ?Closure $warn = null,
         ?bool $downloadOnDemand = null,
     ): Channel {
@@ -154,7 +155,6 @@ class ChannelImporter
             'uploads_playlist_id' => $playlistId,
             'is_playlist' => true,
             'parse_latest' => $parseLatest,
-            'parse_popular' => $parsePopular,
         ];
 
         if ($downloadOnDemand !== null && ! $existingPlaylist?->sync_paused) {
@@ -165,7 +165,38 @@ class ChannelImporter
             }
         }
 
-        return Channel::updateOrCreate(['external_id' => $playlistId], $attributes);
+        return $this->save($playlistId, $attributes, $popularLimit);
+    }
+
+    private function save(string $externalId, array $attributes, ?int $popularLimit): Channel
+    {
+        return DB::transaction(function () use ($externalId, $attributes, $popularLimit): Channel {
+            $channel = Channel::updateOrCreate(['external_id' => $externalId], $attributes);
+            if ($channel->wasRecentlyCreated && $popularLimit !== null) {
+                DownloadPopularVideos::dispatch($channel, $popularLimit);
+            }
+
+            return $channel;
+        }, attempts: 3);
+    }
+
+    public function uploadsPlaylistId(Channel $channel): ?string
+    {
+        if ($channel->uploads_playlist_id || $channel->is_playlist) {
+            return $channel->uploads_playlist_id;
+        }
+
+        $response = $this->youTube->channels->listChannels('contentDetails', [
+            'id' => $channel->external_id,
+            'maxResults' => 1,
+        ]);
+        $item = $response->getItems()[0] ?? null;
+        $id = $item?->contentDetails?->relatedPlaylists?->uploads;
+        if ($id !== null) {
+            $channel->update(['uploads_playlist_id' => $id]);
+        }
+
+        return $id;
     }
 
     /**

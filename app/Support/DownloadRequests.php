@@ -22,12 +22,18 @@ class DownloadRequests
             throw new VideoUnavailable;
         }
 
-        if ($video->is_downloaded || $video->download_requested_at) {
-            return;
-        }
+        $this->requestMany([$video->id]);
+    }
 
-        $video->download_requested_at = now();
-        $video->save();
+    /** @param  list<int>  $videoIds */
+    public function requestMany(array $videoIds): int
+    {
+        return Video::catalog()->whereKey($videoIds)
+            ->where('is_downloaded', false)
+            ->where('is_unavailable', false)
+            ->whereNull('download_requested_at')
+            ->whereDoesntHave('downloadRuns', fn ($query) => $query->running())
+            ->update(['download_requested_at' => now()]);
     }
 
     /**

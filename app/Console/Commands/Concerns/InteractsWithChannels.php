@@ -39,7 +39,7 @@ trait InteractsWithChannels
     protected function renderChannelsTable(Collection $channels): void
     {
         $this->table(
-            ['ID', 'Name', 'Username', 'Videos', 'Downloaded', 'Size', 'Latest', 'Popular'],
+            ['ID', 'Name', 'Username', 'Videos', 'Downloaded', 'Size', 'Latest'],
             $channels->map(fn (Channel $channel) => [
                 $channel->id,
                 $channel->name,
@@ -48,7 +48,6 @@ trait InteractsWithChannels
                 $channel->videos_downloaded,
                 $this->formatBytes((int) $channel->videos_bytes),
                 $this->formatFlag((bool) $channel->parse_latest),
-                $this->formatFlag((bool) $channel->parse_popular),
             ])->all(),
         );
     }

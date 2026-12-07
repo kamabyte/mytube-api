@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
@@ -111,6 +112,16 @@ class Channel extends Model
     public function videos(): BelongsToMany
     {
         return $this->belongsToMany(Video::class);
+    }
+
+    /** @param  list<int>  $ids */
+    public function includeVideos(array $ids): void
+    {
+        // Планировщик и ручной импорт могут одновременно увидеть одно и то же видео.
+        DB::table('channel_video')->insertOrIgnore(array_map(
+            fn (int $id) => ['channel_id' => $this->id, 'video_id' => $id],
+            $ids,
+        ));
     }
 
     public function upcomingVideos(): HasMany

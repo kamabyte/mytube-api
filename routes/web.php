@@ -5,6 +5,7 @@ use App\Http\Controllers\Web\DownloadController;
 use App\Http\Controllers\Web\DownloadRequestController;
 use App\Http\Controllers\Web\HomeController;
 use App\Http\Controllers\Web\NotificationController;
+use App\Http\Controllers\Web\PopularVideoDownloadController;
 use App\Http\Controllers\Web\SearchController;
 use App\Http\Controllers\Web\StatisticsController;
 use App\Http\Controllers\Web\VideoController;
@@ -36,6 +37,7 @@ Route::delete('/videos/{catalogVideo}/download', [DownloadRequestController::cla
 
 Route::get('/channels', [ChannelController::class, 'index'])->name('channels.index');
 Route::post('/channels', [ChannelController::class, 'store'])->name('channels.store');
+Route::post('/channels/{channel}/popular-downloads', [PopularVideoDownloadController::class, 'store'])->name('channels.popular-downloads.store');
 Route::get('/channels/{channel}', [ChannelController::class, 'show'])->name('channels.show');
 Route::patch('/channels/{channel}', [ChannelController::class, 'update'])->name('channels.update');
 Route::delete('/channels/{channel}', [ChannelController::class, 'destroy'])->name('channels.destroy');

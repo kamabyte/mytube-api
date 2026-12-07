@@ -1,6 +1,7 @@
 import { useForm } from '@inertiajs/react';
 import { ChevronDown, ListVideo, Loader2, Plus, Tv } from 'lucide-react';
 import { type FormEvent, type ReactNode, useState } from 'react';
+import { DEFAULT_POPULAR_LIMIT, PopularVideoLimit } from '@/components/popular-video-limit';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
@@ -63,6 +64,7 @@ export function AddChannelDialog() {
         url: '',
         parse_latest: true,
         parse_popular: false,
+        popular_limit: DEFAULT_POPULAR_LIMIT,
         // Новые каналы по умолчанию — каталог: скачивается только то, что попросили.
         download_on_demand: true,
         sync_from: '',
@@ -82,6 +84,7 @@ export function AddChannelDialog() {
         form.transform((data) => {
             const payload: Record<string, string | boolean> = { ...data };
             hiddenFields.forEach((field) => delete payload[field]);
+            if (!data.parse_popular) delete payload.popular_limit;
             return payload as typeof data;
         });
         form.post('/channels', {
@@ -150,9 +153,12 @@ export function AddChannelDialog() {
                         <Toggle checked={form.data.parse_latest} onChange={(value) => form.setData('parse_latest', value)} title="Следить за новыми видео">
                             {playlist ? 'Забирать всё, что добавлено в плейлист.' : 'Забирать свежие загрузки канала.'}
                         </Toggle>
-                        <Toggle checked={form.data.parse_popular} onChange={(value) => form.setData('parse_popular', value)} title="Добавлять и популярные видео">
-                            Кроме новых — самые просматриваемые ролики {playlist ? 'плейлиста' : 'канала'} за всё время.
+                        <Toggle checked={form.data.parse_popular} onChange={(value) => form.setData('parse_popular', value)} title="Скачать популярные видео при добавлении">
+                            Один раз скачать недостающие видео из топа {playlist ? 'плейлиста' : 'канала'} по просмотрам.
                         </Toggle>
+                        {form.data.parse_popular && (
+                            <PopularVideoLimit value={form.data.popular_limit} onChange={(value) => form.setData('popular_limit', value)} error={form.errors.popular_limit} />
+                        )}
                         {form.errors.parse_latest && <p className="text-sm text-destructive">{form.errors.parse_latest}</p>}
                         <Toggle
                             checked={form.data.download_on_demand}

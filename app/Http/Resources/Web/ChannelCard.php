@@ -28,6 +28,7 @@ class ChannelCard extends JsonResource
             'thumbnail' => MediaUrl::public($this->getRawOriginal('thumbnail')),
             'is_playlist' => (bool) $this->is_playlist,
             'is_watch_later' => $this->isWatchLater(),
+            'parse_latest' => $this->whenHas('parse_latest'),
             'download_on_demand' => (bool) $this->download_on_demand,
             'auto_download_from' => $this->whenHas('auto_download_from', $this->auto_download_from),
             'sync_paused' => $this->whenHas('sync_paused'),
