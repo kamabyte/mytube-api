@@ -26,7 +26,7 @@ const COPY: Record<Exclude<DownloadState, 'downloaded'>, { icon: LucideIcon; tit
     unavailable: {
         icon: Ban,
         title: 'Видео недоступно',
-        text: 'YouTube его не отдаёт: удалено, закрыто или недоступно в регионе.',
+        text: 'При прошлой попытке YouTube не отдал видео. Если оно снова доступно, выберите «Повторить скачивание» в меню рядом с названием.',
     },
 };
 

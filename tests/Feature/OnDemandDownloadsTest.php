@@ -98,7 +98,7 @@ it('cancels a request', function (): void {
     expect($video->fresh()->download_requested_at)->toBeNull();
 });
 
-it('refuses to queue an unavailable video', function (): void {
+it('requires an explicit retry to queue an unavailable video', function (): void {
     $video = catalogVideo(onDemandChannel('gone'), 'gone-1', ['is_unavailable' => true]);
 
     $this->post("/videos/{$video->id}/download")
@@ -108,10 +108,35 @@ it('refuses to queue an unavailable video', function (): void {
     expect($video->fresh()->download_requested_at)->toBeNull();
 });
 
+it('retries one unavailable video from the web and keeps its queue position on a second click', function (bool $previouslyRequested): void {
+    $channel = onDemandChannel('retry');
+    $video = catalogVideo($channel, 'retry-one', [
+        'is_unavailable' => true,
+        'download_requested_at' => $previouslyRequested ? now()->subDay() : null,
+    ]);
+    catalogVideo($channel, 'still-unavailable', ['is_unavailable' => true]);
+    $this->freezeSecond();
+
+    $this->post("/videos/{$video->id}/download", ['retry_unavailable' => true])
+        ->assertRedirect()
+        ->assertInertiaFlash('toast.id', "download-queued-{$video->id}");
+
+    $requestedAt = $video->fresh()->download_requested_at;
+    expect($requestedAt->equalTo(now()))->toBeTrue()
+        ->and(Video::catalog()->awaitingDownload()->pluck('id')->all())->toBe([$video->id]);
+    $this->get("/watch/{$video->id}")
+        ->assertInertia(fn (Assert $page) => $page->where('video.download_state', 'queued'));
+
+    $this->travel(5)->minutes();
+    $this->post("/videos/{$video->id}/download", ['retry_unavailable' => true])->assertRedirect();
+    expect($video->fresh()->download_requested_at->equalTo($requestedAt))->toBeTrue();
+})->with([false, true]);
+
 it('does not touch removed videos', function (): void {
     $video = catalogVideo(onDemandChannel('rm'), 'rm-1', ['is_unavailable' => true, 'removed_at' => now()]);
 
     $this->post("/videos/{$video->id}/download")->assertNotFound();
+    $this->post("/videos/{$video->id}/download", ['retry_unavailable' => true])->assertNotFound();
 });
 
 it('queues a video when any of its sources downloads everything', function (): void {

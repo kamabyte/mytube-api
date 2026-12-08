@@ -16,10 +16,19 @@ class DownloadRequests
      *
      * @throws VideoUnavailable
      */
-    public function request(Video $video): void
+    public function request(Video $video, bool $retryUnavailable = false): void
     {
         if (DownloadState::of($video) === DownloadState::UNAVAILABLE) {
-            throw new VideoUnavailable;
+            if (! $retryUnavailable) {
+                throw new VideoUnavailable;
+            }
+
+            Video::catalog()->whereKey($video->id)
+                ->where('is_downloaded', false)
+                ->where('is_unavailable', true)
+                ->update(['is_unavailable' => false, 'download_requested_at' => now()]);
+
+            return;
         }
 
         $this->requestMany([$video->id]);

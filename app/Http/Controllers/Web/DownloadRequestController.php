@@ -8,20 +8,21 @@ use App\Support\DownloadRequests;
 use App\Support\Toast;
 use App\Support\VideoUnavailable;
 use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
 
 /**
  * Запрос на скачивание видео из каталога (правила — в DownloadRequests).
  */
 class DownloadRequestController extends Controller
 {
-    public function store(Video $catalogVideo, DownloadRequests $requests): RedirectResponse
+    public function store(Video $catalogVideo, DownloadRequests $requests, Request $request): RedirectResponse
     {
         if ($catalogVideo->is_downloaded) {
             return back();
         }
 
         try {
-            $requests->request($catalogVideo);
+            $requests->request($catalogVideo, retryUnavailable: $request->boolean('retry_unavailable'));
         } catch (VideoUnavailable) {
             Toast::error('Это видео не скачать', 'YouTube его не отдаёт: удалено, закрыто или недоступно в регионе.');
 

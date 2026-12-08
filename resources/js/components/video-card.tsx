@@ -23,7 +23,7 @@ function useVideoOverride(initial: Video) {
         ...initial,
         download_state: override,
         download_requested_at: override === 'queued' ? new Date().toISOString() : null,
-        auto_download: false,
+        auto_download: override === 'queued' && initial.auto_download,
     } : initial;
 
     return [video, setOverride] as const;

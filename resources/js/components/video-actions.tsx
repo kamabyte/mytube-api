@@ -33,6 +33,7 @@ export function VideoActions({ video, className, onChange }: {
     const [sending, setSending] = useState(false);
     const detail = 'stream_url' in video ? video : null;
     const state = video.download_state;
+    const canRequest = state === 'available' || state === 'unavailable';
     const streamUrl = detail ? detail.stream_url : state === 'downloaded' ? `/api/videos/${video.id}/stream` : null;
     const canCancel = state === 'queued' && !!video.download_requested_at && !video.auto_download;
     const downloadMode = video.download_on_demand === true ? 'on-demand' : video.download_on_demand === false ? 'auto' : 'channel';
@@ -41,6 +42,7 @@ export function VideoActions({ video, className, onChange }: {
     const request = (method: 'post' | 'delete', next: DownloadState) =>
         router.visit(`/videos/${video.id}/download`, {
             method,
+            data: state === 'unavailable' && method === 'post' ? { retry_unavailable: true } : {},
             preserveScroll: true,
             preserveState: true,
             only: detail ? WATCH_PROPS : LIST_PROPS,
@@ -79,10 +81,10 @@ export function VideoActions({ video, className, onChange }: {
                             </a>
                         </DropdownMenuItem>
                     )}
-                    {state === 'available' && (
+                    {canRequest && (
                         <DropdownMenuItem disabled={sending} onSelect={() => request('post', 'queued')} className="min-h-11">
                             <CloudDownload />
-                            Скачать на сервер
+                            {state === 'unavailable' ? 'Повторить скачивание' : 'Скачать на сервер'}
                         </DropdownMenuItem>
                     )}
                     {canCancel && (
@@ -111,7 +113,7 @@ export function VideoActions({ video, className, onChange }: {
                             </DropdownMenuRadioGroup>
                         </>
                     )}
-                    {(detail || state === 'available' || canCancel || streamUrl) && <DropdownMenuSeparator />}
+                    {(detail || canRequest || canCancel || streamUrl) && <DropdownMenuSeparator />}
                     <DropdownMenuItem variant="destructive" onSelect={() => setDialog('delete')} className="min-h-11">
                         <Trash2 />
                         Удалить видео
